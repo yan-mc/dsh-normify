@@ -8,7 +8,15 @@ import type { Context } from '@deepseek-ai/cordis';
 const zModule = await import('../../vendor/schemastery/lib/index.mjs');
 const z = zModule.default;
 export const name = '@dsh-external/dsh-normify';
-export const inject = ['tools', 'skills'];
+/**
+ * `tools` 是硬依赖（没有它一个工具都注册不了，缺了就该挂起等）。
+ * `skills` **不能**放进 inject：Cordis 的 inject 语义是「缺一个整条 fiber 永久 PENDING」，
+ * 而 skills 只在组合挂了 `@deepseek-ai/dsh-skill`（`skill` 行）时才存在——headless / sdk-minimal /
+ * 精简组合里没有。放进 inject 会让插件在那些组合里彻底不加载（连 7 个工具都注册不上），
+ * 也让 registerSkill() 里"skills 不可用则 warn 并继续"的降级分支变成永远跑不到的死代码。
+ * 正确做法：只 inject tools，skills 用 ctx.get('skills') 可选获取（未注册返回 undefined，不抛）。
+ */
+export const inject = ['tools'];
 export interface Config {
     rootDir: string;
     requireBilingual: boolean;
@@ -42,11 +50,14 @@ function readPluginVersion(): string {
 }
 export function apply(ctx: Context, config: Config): void {
     const toolset: 'full' | 'core' = config.toolset === 'full' ? 'full' : 'core';
+    // 注意：apply 不返回任何值。Cordis 只接受函数 / null / undefined / Promise / 可迭代对象，
+    // 返回普通对象会抛 TypeError: Invalid effect 让整条 fiber FAILED 并回滚。
     registerTools(ctx, { rootDir: config.rootDir, requireBilingual: config.requireBilingual, version: readPluginVersion(), toolset, legacyTools: config.legacyTools });
     installCompanionReminder(ctx, config);
     installDestructiveApproval(ctx, config);
     const skillRegistered = registerSkill(ctx);
-    const message = '[normify] dsh-normify 已加载：31 个 normify_* 工具' +
+    const toolCount = toolset === 'full' ? 31 : config.legacyTools === true ? 35 : 7;
+    const message = '[normify] dsh-normify 已加载：' + toolCount + ' 个 normify_* 工具（toolset=' + toolset + (config.legacyTools === true ? ' + legacyTools' : '') + '）' +
         (skillRegistered ? ' + normify-gen 技能（rootDir=' + config.rootDir + '）' : '（技能未注册）');
     ctx.logger?.info?.(message);
 }
@@ -149,11 +160,25 @@ interface SkillSpec {
 interface SkillsService {
     register?: (spec: SkillSpec) => () => void;
 }
-interface ContextWithSkills {
-    skills?: SkillsService;
+/**
+ * 可选获取 skills 服务。
+ * 不能写 `ctx.skills`：属性访问在未 inject 时会抛 `cannot get property "skills" without inject`，
+ * `?.` 挡不住（抛错发生在取属性那一刻）。`ctx.get(name)` 对未注册服务返回 undefined，不抛。
+ */
+function optionalSkills(ctx: Context): SkillsService | undefined {
+    const get = (ctx as unknown as { get?: (name: string) => unknown }).get;
+    if (typeof get !== 'function')
+        return undefined;
+    try {
+        const service = get.call(ctx, 'skills');
+        return service !== null && typeof service === 'object' ? service as SkillsService : undefined;
+    }
+    catch {
+        return undefined;
+    }
 }
 function registerSkill(ctx: Context): boolean {
-    const skills = (ctx as ContextWithSkills).skills;
+    const skills = optionalSkills(ctx);
     const logger = ctx.logger;
     if (skills === undefined || skills.register === undefined) {
         logger?.warn?.('[normify] skills 服务不可用，normify-gen 技能未注册');

@@ -1,7 +1,7 @@
 # 迁移指南（MIGRATION）
 
 > 目标读者：从旧版本升级 Normify 的用户 / 维护者。兼容矩阵见 [COMPATIBILITY.md](COMPATIBILITY.md)。
-> 当前主线：`0.7.0`（refactor/v1，待打 tag）；已发布最新：`0.6.0`。
+> 当前主线：`0.7.2`（DSH 0.2.x / 0.3.x 双线）；已发布最新：`0.7.1`。
 
 ## 0. 一句话结论
 
@@ -10,6 +10,7 @@
 | `0.5.4 → 0.5.5` | **不需要** | 直接升级插件；行为变化见 §2 |
 | `0.5.x → 0.6.0` | **不需要**（数据格式 v1 不变） | `npm run build`（从源码用时）→ 重装 → 新开 DSH 会话；CLI 为新增能力 |
 | `0.6.x → 0.7.0` | **不需要**（数据格式 v1 不变） | 默认工具面从 31 旧名切到 7 原语；旧 prompt/技能可开 `legacyTools:true` 过渡，见 §4 |
+| `0.7.1 → 0.7.2` | **不需要**（数据格式 v1 不变） | 直接升级；已处于 `apis` 死锁态的项目按 §5 一条命令解锁 |
 | `0.1.x` 环境 | — | **不支持**；请留在插件 `0.5.4` |
 
 ## 1. 数据格式兼容
@@ -122,8 +123,43 @@ node lib/cli/index.js build --project <slug> && node lib/cli/index.js verify --p
   过渡期请直接用原语 `op`，不要依赖同名旧语义。
 - 旧 A/B 实验表述改为“n=1 可行性实验”，评测方法学见 [EVAL.md](EVAL.md)。
 
-## 5. 版本与 DSH 跟进政策
+## 5. `0.7.1 → 0.7.2`（DSH 0.3.0-rc.2 兼容审计，**无数据迁移**）
 
-- 插件只支持**当前最新 DSH 线**（当前 `0.2.1-rc.5`）；DSH 换 minor 时发布适配版本的插件，不维护旧 DSH 分支。
+0.7.2 是纯补丁：工具面、数据格式、诊断码语义都不变。只修三件事：
+
+1. **`inject` 移除 `skills`**（`src/dsh/index.ts:11`）：0.7.1 及以前在**没有 `skill` 行**的组合（headless / sdk-minimal / 精简组合）里会整条 fiber 永久 PENDING，一个工具都注册不上。0.7.2 起自动降级（工具照常注册，只少 `normify-gen` 技能）。
+   - 若你在那些组合里用过 normify 并以为"插件坏了"，升级即可恢复。
+2. **`engines.dsh` 放宽到 `>=0.2.1-rc.1 <0.4.0-0`**：声明支持 0.2.x + 0.3.x；`testedDshVersion` 更新为 `0.3.0-rc.2`。
+3. **容器/叶子形态与 `apis` 契机的三处死锁**（见 §5.1）。已有项目**不需要迁移**；但如果你的项目因为这个问题卡在 `change{op:"close"}` 的 0 error 门禁上，升级后仍可能保持旧状态（文件已落盘），用下面一条命令解锁。
+
+### 5.1 `apis` 死锁的解锁方法
+
+现象：`check{op:"validate"}` 反复报下列之一，且 `change{op:"close"}` 永远被拒：
+
+- `api/leaf-missing`（"叶子模块必须写 apis 字段"）—— 该模块其实已经没有任何子模块了，但 `apis` 字段缺失；
+- `api/non-leaf`（"非叶子（含根）模块禁止 apis 字段"）—— 该模块已经有子模块，但仍带着 `apis`。
+
+死锁成因（0.7.1 及以前）：`promote` 在模块还没有子模块时就摘掉了 `apis`（此时按 L2 它仍是叶子 → 立刻 `leaf-missing`）；删掉最后一个子模块导致父级回落为叶子时不补 `apis`（同样 `leaf-missing`）；而补上的 `apis: []` 在之后加子模块时又不被摘除（→ `non-leaf`）。
+
+解锁（0.7.1 或 0.7.2 都适用，只是 0.7.2 起新数据不会再进这个状态）：
+
+```jsonc
+// 报 api/leaf-missing 的模块：补一个空数组
+{ "op": "patch", "id": "<模块 id>", "patch": { "apis": [] } }
+```
+
+`api/non-leaf` 在 0.7.2 下**不需要手动处理**：下次给该模块写子模块时会自动摘除并回报 `structure/api-dropped-on-promote`。若想立即修复，给它 `patch` 一个非空 `apis` 之外的路径是没用的（`patch {apis: null}` 会被 `api/type` 拒绝），推荐的做法是随便写一个子模块触发自动摘除，或直接编辑 frontmatter 删掉 `apis:` 行——但后者绕过了写工具，不推荐。
+
+### 5.2 验证升级是否成功
+
+```bash
+node tests/regression-0.7.2.mjs     # D8a–D8e：形态/apis 契约
+node tests/contract-dsh-0.3.mjs     # E1–E5：apply 返回值 / inject / output.schema
+```
+
+## 6. 版本与 DSH 跟进政策
+
+- 插件支持 **DSH 0.2.x 与 0.3.x**（`engines.dsh: ">=0.2.1-rc.1 <0.4.0-0"`；当前实测 `0.3.0-rc.2`）；DSH 换 **minor** 时发布适配版本的插件并重跑 [COMPATIBILITY.md §3](COMPATIBILITY.md) 的清单。
 - 需要旧组合时请锁定插件版本（npm 版本即契约）；不推荐用 version exemption 强行绕过 engines 门禁。
+- **`engines.dsh` 判定必须走 DSH 的 `evaluatePluginCompatibility()`**，不要自己用 semver 复刻：DSH 用 `includePrerelease: true`，默认 npm 语义会给出错误结论（详见 [COMPATIBILITY.md §1.1](COMPATIBILITY.md)）。
 - 每次发布更新 [COMPATIBILITY.md](COMPATIBILITY.md)，发布动作见 [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md)。

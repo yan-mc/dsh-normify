@@ -174,17 +174,34 @@ export function isContainer(module: Module, all: Module[]): boolean {
     return all.some(m => m.parent === module.id);
 }
 /** 写入模块文件；自动晋升父模块（leaf 文件 → index.md）。 */
-/** 晋升为容器时 API 必须下放到叶子：摘掉容器上的 apis，并给出丢失的 API 键清单。 */
-function stripApisForContainer(file: ModuleFile): { module: Module; dropped: string[] } {
-    const dropped = (file.module.apis ?? []).map(a => a.protocol + ':' + a.path);
-    if (dropped.length === 0)
-        return { module: file.module, dropped };
+/**
+ * 晋升为容器时 API 必须下放到叶子：摘掉容器上的 apis，并给出丢失的 API 键清单。
+ * `apis: []` 也要摘：L2 的 `api/non-leaf` 判据是"字段是否存在"，不是"是否非空"；
+ * 漏掉空数组会让"容器回落为叶子时补 apis: []"的自救在下次晋升时炸成 api/non-leaf 死锁。
+ */
+function stripApisForContainer(file: ModuleFile): { module: Module; dropped: string[]; changed: boolean } {
+    if (file.module.apis === undefined)
+        return { module: file.module, dropped: [], changed: false };
+    const dropped = file.module.apis.map(a => a.protocol + ':' + a.path);
     const next: Module = { ...file.module, updated_at: new Date().toISOString() };
     delete next.apis;
-    return { module: next, dropped };
+    return { module: next, dropped, changed: true };
+}
+/**
+ * 容器回落成叶子（删除最后一个子模块 / 晋升后又没有子模块）时必须补上 `apis` 字段。
+ * L2 的 `api/leaf-missing` 判据是"没有任何模块以它为 parent"，与文件形态无关，
+ * 因此容器形态文件（index.md）在没有子模块时同样要满足叶子契约。
+ */
+function ensureLeafApis(file: ModuleFile): { module: Module; added: boolean } {
+    if (file.module.apis !== undefined)
+        return { module: file.module, added: false };
+    return { module: { ...file.module, apis: [], updated_at: new Date().toISOString() }, added: true };
+}
+function apisDefaultedWarning(id: string, rel: string): Diagnostic {
+    return diag('warning', 'structure/apis-defaulted-on-demote', '模块回落为叶子（' + id + '）：已补 apis: []，请按需补上该模块自身的接口', { module: id }, { file: rel }, ['若该模块有对外接口，用 upsert/patch 把它们写进 apis']);
 }
 function apiDropWarning(id: string, rel: string, dropped: string[]): Diagnostic {
-    return diag('warning', 'structure/api-dropped-on-promote', '模块晋升为容器（' + id + '）：容器不允许声明 API，已从容器上摘除 ' + dropped.join('、'), { module: id }, { file: rel, dropped_apis: dropped }, ['把这些 API 写到合适的叶子子模块的 apis 字段上']);
+    return diag('warning', 'structure/api-dropped-on-promote', '模块晋升为容器（' + id + '）：容器不允许声明 API，已从容器上摘除 ' + (dropped.length > 0 ? dropped.join('、') : 'apis（空数组）'), { module: id }, { file: rel, dropped_apis: dropped }, ['把这些 API 写到合适的叶子子模块的 apis 字段上']);
 }
 export async function writeModuleFile(projectDir: string, module: Module, body: string, index?: ProjectIndex, opts: { fsync?: boolean } = {}): Promise<{ file: string; promoted: string[]; warnings: Diagnostic[] }> {
     const promoted: string[] = [];
@@ -205,39 +222,35 @@ export async function writeModuleFile(projectDir: string, module: Module, body: 
     if (index !== undefined)
         indexUpsert(index, { module, body, file: relTarget });
     const parentId = deriveParent(module.id);
+    // 本条写入让 parentId 必然有了子模块 ⇒ 父模块是容器，L2 不允许它带 apis 字段。
+    // 既要覆盖"父还在叶子路径（leaf → index.md 晋升）"，也要覆盖"父已在容器路径但残留 apis"
+    // （显式 promote 之后才加第一个子模块，就是后者的典型形态，原先漏掉了）。
     if (parentId !== null) {
         const parentLeaf = moduleFilePath(projectDir, parentId, false);
-        if (existsSync(parentLeaf)) {
-            const parentContainer = moduleFilePath(projectDir, parentId, true);
-            await mkdir(dirname(parentContainer), { recursive: true });
-            const parentFile = loaded.files.find(f => f.module.id === parentId);
-            const stripped = parentFile !== undefined ? stripApisForContainer(parentFile) : null;
+        const parentContainer = moduleFilePath(projectDir, parentId, true);
+        const parentFile = loaded.files.find(f => f.module.id === parentId);
+        if (parentFile !== undefined) {
             const relParentContainer = relative(projectDir, parentContainer).replace(/\\/g, '/');
-            if (parentLeaf === parentContainer) {
-                // 单段根模块：leaf 与 container 是同一路径（modules/<tree>/index.md）。
-                // 不能 rename/rm 自己（否则会把刚写入的根文件删掉，P1 缺陷）：
-                // 有 API 需要摘除时原地重写，否则保持字节不变。
-                if (parentFile !== undefined && stripped !== null && stripped.dropped.length > 0) {
-                    await writeFileAtomic(parentContainer, serializeModule(stripped.module, parentFile.body ?? ''), opts);
-                    warnings.push(apiDropWarning(parentId, relParentContainer, stripped.dropped));
-                    if (index !== undefined)
-                        indexUpsert(index, { module: stripped.module, body: parentFile.body ?? '', file: relParentContainer });
-                }
-            }
-            else if (parentFile === undefined || stripped === null || stripped.dropped.length === 0) {
-                // 无 API 需要摘除：保持原有的"改名即晋升"（字节不变）
-                await rename(parentLeaf, parentContainer);
-                if (index !== undefined)
-                    indexSetFile(index, parentId, relParentContainer);
-            }
-            else {
+            const stripped = stripApisForContainer(parentFile);
+            if (stripped.changed) {
+                await mkdir(dirname(parentContainer), { recursive: true });
                 await writeFileAtomic(parentContainer, serializeModule(stripped.module, parentFile.body ?? ''), opts);
-                await rm(parentLeaf, { force: true });
+                if (parentLeaf !== parentContainer)
+                    await rm(parentLeaf, { force: true });
                 warnings.push(apiDropWarning(parentId, relParentContainer, stripped.dropped));
                 if (index !== undefined)
                     indexUpsert(index, { module: stripped.module, body: parentFile.body ?? '', file: relParentContainer });
+                if (parentLeaf !== parentContainer)
+                    promoted.push(parentId);
             }
-            promoted.push(parentId);
+            else if (parentLeaf !== parentContainer && existsSync(parentLeaf)) {
+                // 无 API 需要摘除：保持原有的"改名即晋升"（字节不变）
+                await mkdir(dirname(parentContainer), { recursive: true });
+                await rename(parentLeaf, parentContainer);
+                if (index !== undefined)
+                    indexSetFile(index, parentId, relParentContainer);
+                promoted.push(parentId);
+            }
         }
     }
     return { file: relTarget, promoted, warnings };
@@ -279,14 +292,27 @@ export async function deleteModuleTree(projectDir: string, id: string): Promise<
     if (parentId !== null) {
         const remaining = all.filter(m => !toDelete.has(m.id));
         const parentStill = remaining.find(m => m.id === parentId);
-        if (parentStill !== undefined && parentStill.parent !== null && !remaining.some(m => m.parent === parentId)) {
+        // 根模块（parent === null）同样会回落为叶子：它的 leaf 与 container 是同一路径，
+        // 不能 rename，只能原地补 apis。原先排除 parent === null 会漏掉根模块这条路径。
+        if (parentStill !== undefined && !remaining.some(m => m.parent === parentId)) {
             const container = moduleFilePath(projectDir, parentId, true);
             if (existsSync(container)) {
                 const leaf = moduleFilePath(projectDir, parentId, false);
                 await mkdir(dirname(leaf), { recursive: true });
-                await rename(container, leaf);
+                if (leaf !== container)
+                    await rename(container, leaf);
                 await deleteLayoutFile(projectDir, parentId);
                 demoted = parentId;
+                // 回落为叶子：L2 要求叶子必须有 apis 字段（api/leaf-missing 是 error），补空数组避免死锁
+                const fallen = await loadAllModules(projectDir);
+                const fallenFile = fallen.files.find(f => f.module.id === parentId);
+                if (fallenFile !== undefined) {
+                    const fixed = ensureLeafApis(fallenFile);
+                    if (fixed.added) {
+                        await writeFileAtomic(leaf, serializeModule(fixed.module, fallenFile.body ?? ''));
+                        warnings.push(apisDefaultedWarning(parentId, relative(projectDir, leaf).replace(/\\/g, '/')));
+                    }
+                }
             }
         }
     }
@@ -325,9 +351,13 @@ export async function promoteModule(projectDir: string, id: string): Promise<{ f
         throw new NormifyError('module/not-found', '模块不存在：' + id);
     }
     await mkdir(dirname(container), { recursive: true });
-    const file = (await loadAllModules(projectDir)).files.find(f => f.module.id === id);
-    const stripped = file !== undefined ? stripApisForContainer(file) : null;
-    if (file === undefined || stripped === null || stripped.dropped.length === 0) {
+    const loaded = await loadAllModules(projectDir);
+    const file = loaded.files.find(f => f.module.id === id);
+    // L2 判定叶子看的是"有没有子模块"，不是文件形态：还没有子模块时它仍是叶子，
+    // 此时摘 apis 会让 api/leaf-missing 立刻报错，所以只在真有子模块时才摘。
+    const nowHasChild = loaded.files.some(f => f.module.parent === id);
+    const stripped = file !== undefined && nowHasChild ? stripApisForContainer(file) : null;
+    if (file === undefined || stripped === null || !stripped.changed) {
         await rename(leaf, container);
         return { file: rel, warnings };
     }

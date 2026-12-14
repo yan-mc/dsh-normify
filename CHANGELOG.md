@@ -7,6 +7,38 @@
 > 《正式规范》《使用说明》重建源码；`[0.2.0]`–`[0.4.1]` 的条目系按上述记录**追述补写**，非原始文本。
 
 
+## [0.7.2] - 2026-12-15
+
+DSH 0.3.0-rc.2 兼容审计补丁：修掉一条会让插件在精简组合里完全不加载的 `inject` 契约违反，以及容器/叶子形态切换时的 `apis` 死锁（`change_close` 被永久阻断）。工具面与数据格式不变，无迁移。
+
+### Cordis / DSH 契约（breaking 级隐患，已修）
+
+- **`inject` 移除 `skills`**（`src/dsh/index.ts:11`）：Cordis 的 `inject` 语义是「缺一个整条 fiber 永久 PENDING」，而 `skills` 只在组合挂了 `@deepseek-ai/dsh-skill`（`skill` 行）时才存在。此前 `inject = ['tools', 'skills']` 会让插件在 headless / sdk-minimal / 精简组合里**一个工具都注册不上**，也让 `registerSkill()` 里"skills 不可用则 warn 并继续"的降级分支变成永远跑不到的死代码。现改为 `inject = ['tools']` + `ctx.get('skills')` 可选获取（`optionalSkills()`）。
+  - 实测：缺 skills 的组合由 `fiber.state=0(PENDING)、注册 0 个工具` → `fiber.state=2(ACTIVE)、注册 7 个工具`。
+  - 注意 `ctx.skills` 属性访问在未 inject 时会抛 `cannot get property "skills" without inject`，`?.` 挡不住；`ctx.get()` 才是安全写法。
+- **`apply()` 返回值核查**：`apply()` 返回 `undefined`（无 return 语句），符合 Cordis 契约（只接受函数 / null / undefined / Promise / 可迭代对象；返回普通对象会抛 `TypeError: Invalid effect`）。已加回归锁定（`tests/contract-dsh-0.3.mjs` E1）。
+- **`engines.dsh` 放宽到 `>=0.2.1-rc.1 <0.4.0-0`、`testedDshVersion` → `0.3.0-rc.2`**：原 `>=0.2.1-rc.1 <0.3.0` 在 `includePrerelease:true` 下也能过 0.3.0-rc.2 的门禁，但语义上只声称支持 0.2 线。实测 0.3.0-rc.2 上三种工具面均 0 残留注册/注销，故把声明放宽到覆盖 0.3.x。
+
+### 数据正确性（容器 / 叶子形态与 `apis` 契约）
+
+L2 的判据是「有没有子模块」判定叶子 + 「`apis` 字段是否存在」判定容器非法，而文件形态（`x.md` / `x/index.md`）只是投影。此前三处路径让两者互相矛盾，形成「补 `apis` → 拆子模块 → 再晋升」的死锁，`change_close` 的 0 error 门禁被永久阻断：
+
+- **显式 `promote` 不再误摘 `apis`**（`src/core/engine/store.ts:342` `promoteModule`）：还没有子模块时按 L2 它仍是叶子，此时摘 `apis` 会立刻 `api/leaf-missing`。改为只在真有子模块时才摘。
+- **回落为叶子时自动补 `apis: []`**（`store.ts:290` `deleteModuleTree`）：删掉最后一个子模块后父级降级，原先不补 `apis` → `api/leaf-missing` 死锁。现在补空数组并回报 `structure/apis-defaulted-on-demote` warning。**同时修掉根模块这条路径**（原先 `parent.parent !== null` 的判断把根排除在外；根回落时 leaf 与 container 同路径，只能原地写）。
+- **容器残留 `apis` 时加第一个子模块会摘除它**（`store.ts:224` `writeModuleFile`）：原先只在"父还在叶子路径"时才处理，`promote` 之后（父已在容器路径但带 `apis`）会漏掉 → `api/non-leaf`。现在按"父文件是否存在"统一处理，并摘空数组也摘（`stripApisForContainer` 用 `changed` 而非 `dropped.length`）。
+- **`normify_module_delete` 不再吞掉警告**（`src/core/toolset.ts:837`）：`deleteModuleTree` 返回的 warnings 原先没有回传，上面那条降级提示模型看不到。
+
+### 工具面
+
+- 启动日志改为报告真实工具数（`core`=7 / `full`=31 / `core+legacyTools`=35），不再无脑写"31 个"。
+
+### 测试与工具链
+
+- 新增 `tests/regression-0.7.2.mjs`（23 项，D8a–D8e）：锁定上述三条形态/`apis` 回归 + 反向验证不会制造新死锁。
+- 新增 `tests/contract-dsh-0.3.mjs`（约 100 项，E1–E5）：锁定 `apply()` 返回值、`inject` 只声明硬依赖、三种工具面注册、`output{render}` 必备、返回值非 `{value,content}` 双层包装、`output.schema` 能校验真实返回值（含错误路径）。
+- `scripts/pack-smoke.mjs` 修正 engines 判定语义：DSH 门禁是 `includePrerelease: true`（`dsh-app-boot/src/plugin-compatibility.ts:51-53`），原先按默认 npm 语义误报 WARN。修正后 `static/engines/dsh` 由 WARN 转 PASS。
+- `package.json` 的 `test` 脚本纳入两个新测试。
+
 ## [0.7.1] - 2026-11-03
 
 补丁版：修复 issue #4 的文案长度校验一致性问题（工具面/数据格式不变，无迁移）。

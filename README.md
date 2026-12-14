@@ -233,7 +233,7 @@ normify_change{op:"open"} → normify_read{op:"brief"} → normify_check{op:"che
 
 ## 5. 安装
 
-Normify 以 **DSH bundle** 形式分发，只支持 **DSH 0.2.x**（`engines.dsh: ">=0.2.1-rc.1 <0.3.0"`）。
+Normify 以 **DSH bundle** 形式分发，支持 **DSH 0.2.x 与 0.3.x**（`engines.dsh: ">=0.2.1-rc.1 <0.4.0-0"`；实测目标运行时 `0.3.0-rc.2`）。
 安装后请**新开一个 DSH 会话**：工具列表在会话启动时快照。
 
 ### 方式 A：插件管理器 / 插件市场（推荐）
@@ -510,8 +510,8 @@ node scripts/pack-smoke.mjs --all --strict   # 发布包冒烟（需本机 DSH �
 
 | 项 | 要求 |
 | --- | --- |
-| DSH | `0.2.1-rc.5`（engines `>=0.2.1-rc.1 <0.3.0`；peer：`@deepseek-ai/cordis ^4`） |
-| 支持策略 | **只支持当前最新 DSH 线（0.2.x）**；0.1.x 环境请留在 0.5.4 |
+| DSH | `0.3.0-rc.2`（engines `>=0.2.1-rc.1 <0.4.0-0`；peer：`@deepseek-ai/cordis >=4.0.0-rc <5`，实测 4.2.0） |
+| 支持策略 | **支持 DSH 0.2.x 与 0.3.x**；0.1.x 环境请留在 0.5.4 |
 | 工具面 | 默认 7 原语；`legacyTools:true` → 额外 31 旧名；`toolset:"full"` → 31 旧工具 |
 | Node.js | ≥ 18 |
 
@@ -521,7 +521,8 @@ node scripts/pack-smoke.mjs --all --strict   # 发布包冒烟（需本机 DSH �
 
 - **装了但工具不出现** → 工具列表在**会话启动时快照**：请**新开一个会话**（或重启 DSH）。
 - **旧工具名报 unknown tool** → 0.7 默认只注册 7 原语：设置 `legacyTools: true`（过渡期）或改用原语 op（映射见 §7）。
-- **安装报 `incompatible-version`** → 插件版本与 DSH 运行时的 engines 区间不符：请升级插件到 0.7.0+；旧 DSH 0.1.x 请留在 0.5.4。
+- **安装报 `incompatible-version`** → 插件版本与 DSH 运行时的 engines 区间不符：请升级插件到 0.7.2+（支持 DSH 0.2.x / 0.3.x）；旧 DSH 0.1.x 请留在 0.5.4。
+- **`api/leaf-missing` / `api/non-leaf` 反复出现** → 这是「容器/叶子形态」与 `apis` 字段的契约问题。0.7.2 已修：`promote` 在还没有子模块时不摘 `apis`；删除最后一个子模块导致父级回落为叶子时自动补 `apis: []`（回报 `structure/apis-defaulted-on-demote`）；容器残留 `apis` 时加第一个子模块会自动摘除。若你手上的旧结构数据已处于死锁态，给该模块 `patch {apis: []}` 即可解锁。
 - **`evidence/fingerprint-drift`** → 源码变了而结构数据没跟上：`normify_check{op:"drift"}` 看漂移清单，再 `change{op:"close"}` 刷新（legacy 模式用 `normify_module_refresh`）。
 - **`structure/leaf-too-coarse`** → 不是错，是提示：该叶子还能继续拆（推荐拆到"单一功能单元"）。
 

@@ -253,9 +253,13 @@ function satisfiesComparators(version, range) {
 /**
  * npm-semver 的 satisfies 语义：版本含 prerelease 时，只有当某个比较器的
  * major.minor.patch 与该版本相同且自身带 prerelease 才算满足。
- * DSH 的版本门禁具体用哪种语义未公开，故两套都算，见 static/engines。
+ *
+ * 注意：DSH 的版本门禁**不是**默认 npm 语义。`@deepseek-ai/dsh-app-boot`
+ * 的 `src/plugin-compatibility.ts:51-53` 明确调用
+ * `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`，
+ * 即预发布版本正常参与区间匹配。传 `includePrerelease: true` 即可复刻门禁行为。
  */
-function satisfiesNpm(version, range) {
+function satisfiesNpm(version, range, { includePrerelease = false } = {}) {
   const v = typeof version === 'string' ? parseVer(version) : version
   const sets = parseRange(range)
   if (!v || !sets) return { valid: false, result: false }
@@ -263,6 +267,7 @@ function satisfiesNpm(version, range) {
     valid: true,
     result: sets.some((set) => {
       if (!set.every((c) => testComparator(c, v))) return false
+      if (includePrerelease) return true
       if (v.pre.length === 0) return true
       return set.some((c) => c.ver.pre.length > 0 && c.ver.major === v.major && c.ver.minor === v.minor && c.ver.patch === v.patch)
     }),
@@ -433,17 +438,18 @@ function tierStatic() {
     if (typeof range !== 'string' || range.trim() === '') return skip('static', id, `${label} 未声明`)
     if (typeof version !== 'string' || version === '') return skip('static', id, `${label}：缺少目标版本，跳过区间判定`)
     const loose = satisfiesComparators(version, range)
-    const strict = satisfiesNpm(version, range)
+    // DSH 门禁用 includePrerelease:true（dsh-app-boot/src/plugin-compatibility.ts:51-53）
+    const strict = satisfiesNpm(version, range, { includePrerelease: true })
     if (!loose.valid) return fail('static', id, `${label} 区间语法无法解析：${range}`)
     if (!loose.result) {
-      return fail('static', id, `${label} 不满足：${version} ∉ "${range}"（比较器语义=${loose.result}，npm 语义=${strict.result}）`,
+      return fail('static', id, `${label} 不满足：${version} ∉ "${range}"（比较器语义=${loose.result}，门禁语义=${strict.result}）`,
         '→ 安装/激活会被 DSH 版本门禁拦下（plugin_manager: incompatible-version）')
     }
     if (!strict.result) {
-      return warn('static', id, `比较器语义通过、npm 语义不通过：${version} vs "${range}"`,
-        '→ 若 DSH 用 npm semver.satisfies，预发布版本会被 prerelease 排除规则拒绝；建议区间显式包含该预发布元组（如 >=0.2.1-rc.5 <0.3.0）')
+      return warn('static', id, `比较器语义通过、门禁语义（includePrerelease）不通过：${version} vs "${range}"`,
+        '→ 检查区间是否把该预发布版本排除在外；参考 dsh-doc/references/dsh-version.md')
     }
-    return pass('static', id, `${label} 满足：${version} ∈ "${range}"`, `比较器=${loose.result} npm=${strict.result}`)
+    return pass('static', id, `${label} 满足：${version} ∈ "${range}"`, `比较器=${loose.result} 门禁=${strict.result}`)
   }
   reportRange('engines/dsh', 'engines.dsh', engines.dsh, dshVersion)
   reportRange('engines/node', 'engines.node', engines.node, process.versions.node)

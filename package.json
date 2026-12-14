@@ -1,7 +1,7 @@
 {
   "name": "@dsh-external/dsh-normify",
-  "version": "0.7.1",
-  "description": "Normify（结构编译器）：人机共读的分形模块树结构数据——模块源数据零容忍校验、确定性编译（五件产物 + 结构 SBOM + 回执自证链）、单文件交互架构图、伴随开发流程与跨 agent CLI。0.7.0：默认工具面切换为 7 原语（project/read/write/check/build/render/change，op 枚举；legacyTools 过渡旧 31 名）、结构 SBOM/语义 diff/verify、市场分发材料。只支持当前最新 DSH（0.2.x）。",
+  "version": "0.7.2",
+  "description": "Normify（结构编译器）：人机共读的分形模块树结构数据——模块源数据零容忍校验、确定性编译（五件产物 + 结构 SBOM + 回执自证链）、单文件交互架构图、伴随开发流程与跨 agent CLI。0.7.0：默认工具面切换为 7 原语（project/read/write/check/build/render/change，op 枚举；legacyTools 过渡旧 31 名）、结构 SBOM/语义 diff/verify、市场分发材料。支持 DSH 0.2.x / 0.3.x（实测 0.3.0-rc.2）。",
   "type": "module",
   "main": "./lib/dsh/index.js",
   "types": "./lib/types/dsh/index.d.ts",
@@ -55,13 +55,13 @@
   "homepage": "https://github.com/yan-mc/dsh-normify#readme",
   "engines": {
     "node": ">=18",
-    "dsh": ">=0.2.1-rc.1 <0.3.0"
+    "dsh": ">=0.2.1-rc.1 <0.4.0-0"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
-    "testedDshVersion": "0.2.1-rc.5"
+    "testedDshVersion": "0.3.0-rc.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0-rc <5"
@@ -80,7 +80,7 @@
   "scripts": {
     "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "typecheck": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
-    "test": "node tests/engine-e2e.mjs && node tests/companion-e2e.mjs && node tests/regression-0.5.2.mjs && node tests/regression-0.5.3.mjs && node tests/regression-0.5.4.mjs && node tests/regression-0.5.5.mjs",
+    "test": "node tests/engine-e2e.mjs && node tests/companion-e2e.mjs && node tests/regression-0.5.2.mjs && node tests/regression-0.5.3.mjs && node tests/regression-0.5.4.mjs && node tests/regression-0.5.5.mjs && node tests/regression-0.7.2.mjs && node tests/contract-dsh-0.3.mjs && node tests/regression-0.7.3-primitive-messages.mjs",
     "test:perf": "node tests/perf-smoke.mjs",
     "test:contract": "node tests/platform-contract.mjs && node scripts/pack-smoke.mjs --contract",
     "clean": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\"",

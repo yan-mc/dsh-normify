@@ -1,7 +1,10 @@
-# dsh-normify bundle 层（DeepSeek Harness 0.2.x 插件包契约；只支持当前最新 DSH）。
-# 插件行本身很薄：真正的 31 个 normify_* 工具与 normify-gen 运行时技能
-# 都在 lib/index.js 的 apply() 内注册（ctx.tools.register / ctx.skills.register）。
-# 可选配置：rootDir（默认 "."）/ requireBilingual（默认 true）/ devCompanionReminder（默认 false）。
+# dsh-normify bundle 层（DeepSeek Harness 0.2.x / 0.3.x 插件包契约）。
+# 插件行本身很薄：真正的 normify_* 工具（默认 7 原语，toolset=full 时 31 个旧工具）
+# 与 normify-gen 运行时技能都在 lib/dsh/index.js 的 apply() 内注册
+# （ctx.tools.register / ctx.get('skills').register）。
+# 注意：inject 只声明 ['tools']；skills 是可选服务（精简组合里没有），走 ctx.get 可选获取。
+# 可选配置：rootDir（默认 "."）/ requireBilingual（默认 true）/ devCompanionReminder（默认 false）
+#          / toolset（"core" 默认 | "full"）/ legacyTools（默认 false）/ approveDestructive（默认 true）。
 - insert:
     - id: dsh-normify
       name: '@dsh-external/dsh-normify'

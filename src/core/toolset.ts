@@ -840,6 +840,7 @@ export function createNormifyTools(env: ToolEnv): NormifyToolSpec[] {
             deleted: result.deleted,
             demoted: result.demoted,
             dangling_edges: dangling,
+            ...(result.warnings.length > 0 ? { warnings: result.warnings.map(fmtDiag) } : {}),
             hint: dangling.length > 0 ? '存在悬空箭头（已列出）：请用 normify_module_upsert 修正或删除引用方的 deps，否则 normify_validate 将报错。' : '无悬空边。',
         };
     });

@@ -53,6 +53,113 @@ function pick(args: Record<string, unknown>, keys: string[]): Record<string, unk
     return out;
 }
 
+/**
+ * 旧 31 面工具名 → 7 原语面（`toolset: 'core'`）的等价写法。
+ *
+ * 原语面复用 `createNormifyTools()` 的 execute，所以领域逻辑产出的 `hint` /
+ * `next_steps` / 诊断 `fix` 里写的是**旧工具名**（如 `normify_module_upsert`）。
+ * 但 `toolset: 'core'` 时旧名字根本没注册，模型照着文案去调会撞
+ * `UNKNOWN_TOOL`。这里在唯一的 dispatch 出口把文案改写成真实可调的原语调用，
+ * 覆盖全部 7 个原语，不必逐条改 toolset.ts 的几十处提示。
+ */
+const LEGACY_TO_PRIMITIVE: ReadonlyArray<readonly [string, string]> = [
+    ['normify_project_init', 'normify_project({ op: "init" })'],
+    ['normify_tree_list', 'normify_project({ op: "list" })'],
+    ['normify_module_list', 'normify_project({ op: "status" })'],
+    ['normify_module_get', 'normify_read({ op: "get" })'],
+    ['normify_search', 'normify_read({ op: "search" })'],
+    ['normify_deps_find', 'normify_read({ op: "deps" })'],
+    ['normify_outline', 'normify_read({ op: "outline" })'],
+    ['normify_brief', 'normify_read({ op: "brief" })'],
+    ['normify_layout_get', 'normify_read({ op: "layout" })'],
+    ['normify_module_upsert', 'normify_write({ op: "upsert" })'],
+    ['normify_module_patch', 'normify_write({ op: "patch" })'],
+    ['normify_module_batch', 'normify_write({ op: "batch" })'],
+    ['normify_module_move', 'normify_write({ op: "move" })'],
+    ['normify_module_delete', 'normify_write({ op: "delete" })'],
+    ['normify_module_promote', 'normify_write({ op: "promote" })'],
+    ['normify_layout_upsert', 'normify_write({ op: "layout_upsert" })'],
+    ['normify_layout_delete', 'normify_write({ op: "layout_delete" })'],
+    ['normify_validate', 'normify_check({ op: "validate" })'],
+    ['normify_sync', 'normify_check({ op: "drift" })'],
+    ['normify_policy_get', 'normify_check({ op: "policy" })'],
+    // policy_upsert 在原语面没有独立 op（规则编辑走 change/写盘流程）；保留旧名会让模型撞墙，
+    // 因此映射到读取 op 并明确提示"原语面不支持写架构规则"。
+    ['normify_policy_upsert', 'normify_check({ op: "policy" })（原语面只读架构规则）'],
+    // --- 以下三个在 7 原语面没有等价 op：指到最近的原语并说明能力缺口 ---
+    // 必须显式告诉模型"该改用什么"，否则它只会照着旧名撞 UNKNOWN_TOOL。
+    ['normify_module_refresh', 'normify_build({ op: "build" })（原语面用 build 重算指纹；激活请用 upsert 传 state: "active"）'],
+    ['normify_fingerprint', 'normify_build({ op: "build" })（原语面不单独暴露指纹计算，build/verify 会一并校验）'],
+    ['normify_help', 'normify_read({ op: "policy" })（原语面不提供分主题速查，字段规范见 normify-gen 技能）'],
+    ['normify_change_open', 'normify_change({ op: "open" })'],
+    ['normify_change_update', 'normify_change({ op: "update" })'],
+    ['normify_change_list', 'normify_change({ op: "list" })'],
+    ['normify_change_close', 'normify_change({ op: "close" })'],
+];
+
+/**
+ * 长名先替换。
+ *
+ * 注意 `normify_check` **刻意不在映射表里**：它既是旧 31 面的工具名，又是 7 原语面
+ * 真实注册的工具名，两种语境下都对、无需改写；把它放进表里会与 `normify_validate`
+ * 的前缀冲突（先换 `normify_check` 会让 `normify_validate` 变成
+ * `normify_check({op:"check"})({op:"validate"})` 这种垃圾）。
+ *
+ * 同理，任何"旧名是另一旧名前缀"的配对都必须靠长度降序保证长子优先。
+ */
+const LEGACY_REWRITE_ORDER = [...LEGACY_TO_PRIMITIVE].sort((a, b) => b[0].length - a[0].length);
+
+/**
+ * 斜杠并列写法（`normify_module_batch/upsert` 表示"batch 或 upsert"）。
+ *
+ * 逐名替换会拆成 `normify_write({ op: "batch" })/upsert`——后半截 `upsert` 变成裸词，
+ * 模型读起来仍能懂，但保留原文案更清楚。这里先把并列写法整体换成并列的原语文案。
+ */
+const SLASH_PAIRS: ReadonlyArray<readonly [RegExp, string]> = [
+    [/(?<![\w])normify_module_batch\/upsert(?![\w])/g, 'normify_write({ op: "batch" }) 或 normify_write({ op: "upsert" })'],
+    [/(?<![\w])normify_module_batch\/normify_module_upsert(?![\w])/g, 'normify_write({ op: "batch" }) 或 normify_write({ op: "upsert" })'],
+];
+
+/**
+ * 把一段文案里的旧工具名改写成原语调用写法。
+ *
+ * 只处理**完整标识符**（两侧不是 `[\w]`），所以 `normify_module_batch/upsert`
+ * 这种斜杠并列写法里的两段都会被换掉；已经是 `normify_project({...})` 的原语文案
+ * 不会被二次处理（`normify_project` 不在映射表里）。
+ *
+ * @param text 待改写文案
+ * @returns 改写后的文案（无命中则原样返回）
+ */
+export function rewriteLegacyToolNames(text: string): string {
+    let out = text;
+    for (const [pattern, replacement] of SLASH_PAIRS)
+        out = out.replace(pattern, replacement);
+    for (const [legacy, primitive] of LEGACY_REWRITE_ORDER) {
+        out = out.replace(new RegExp('(?<![\\w])' + legacy + '(?![\\w])', 'g'), primitive);
+    }
+    return out;
+}
+
+/**
+ * 递归改写返回值里所有字符串（含嵌套数组/对象），并保留 `undefined` 键原样。
+ *
+ * 返回体形态由领域逻辑决定（`{ok, hint, next_steps, errors, warnings, ...}`），
+ * 这里不做结构假设，只做"凡是字符串就过一遍"的深度改写。
+ */
+function rewriteDeep(value: unknown): unknown {
+    if (typeof value === 'string')
+        return rewriteLegacyToolNames(value);
+    if (Array.isArray(value))
+        return value.map(rewriteDeep);
+    if (value !== null && typeof value === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [key, item] of Object.entries(value as Record<string, unknown>))
+            out[key] = rewriteDeep(item);
+        return out;
+    }
+    return value;
+}
+
 /** 7 个原语：project / read / write / check / build / render / change。 */
 export function createNormifyPrimitiveTools(env: ToolEnv): NormifyToolSpec[] {
     const full = createNormifyTools(env);
@@ -61,7 +168,9 @@ export function createNormifyPrimitiveTools(env: ToolEnv): NormifyToolSpec[] {
         const spec = byName.get(name);
         if (spec === undefined)
             throw new Error('primitive dispatch: missing tool ' + name);
-        return spec.execute(args);
+        // 领域逻辑产出的 hint/诊断 fix 写的是旧 31 面工具名；原语面下那些名字没注册，
+        // 必须在出口改写成真实可调的 normify_*({ op }) 写法，否则模型会照着文案撞 UNKNOWN_TOOL。
+        return spec.execute(args).then(rewriteDeep);
     };
     const projectKeys = ['project', 'dir'];
 
